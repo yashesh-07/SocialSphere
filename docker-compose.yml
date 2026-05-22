@@ -1,0 +1,85 @@
+version: '3.8'
+
+services:
+  # 1. Relational Persistence Ledger (Post DB & User DB Context)
+  postgres_db:
+    image: postgres:15-alpine
+    container_name: socialsphere_postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "${POSTGRES_PORT}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # 2. Hot-Data Memory Matrix (News Feed, Post, & User Caches)
+  redis_cache:
+    image: redis:7-alpine
+    container_name: socialsphere_redis
+    ports:
+      - "${REDIS_PORT}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # 3. Message Queue Transport Broker
+  rabbitmq_broker:
+    image: rabbitmq:3-management-alpine
+    container_name: socialsphere_rabbitmq
+    ports:
+      - "${RABBITMQ_PORT}:5672"
+      - "15672:15672" # Web Management dashboard interface access
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # 4. Web Servers / API Core Routing App
+  api:
+    build: .
+    container_name: socialsphere_api
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    ports:
+      - "8000:8000"
+    volumes:
+      - .:/workspace
+    env_file:
+      - .env
+    depends_on:
+      postgres_db:
+        condition: service_healthy
+      redis_cache:
+        condition: service_healthy
+      rabbitmq_broker:
+        condition: service_healthy
+
+  # 5. Fanout Workers Subsystem (Decoupled Background Execution Cluster)
+  fanout_worker:
+    build: .
+    container_name: socialsphere_fanout_worker
+    command: celery -A app.workers.celery_app.celery_instance worker --loglevel=info -c 4
+    volumes:
+      - .:/workspace
+    env_file:
+      - .env
+    depends_on:
+      rabbitmq_broker:
+        condition: service_healthy
+      redis_cache:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:
